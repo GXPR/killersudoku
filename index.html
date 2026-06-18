@@ -3,16 +3,76 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>App</title>
+  <title>Killer Sudoku</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <div class="button-group">
-    <button type="button">Button 1</button>
-    <button type="button">Button 2</button>
-    <button type="button">Button 3</button>
-    <button type="button">Button 4</button>
-    <button type="button">Button 5</button>
+  <header class="site-header">
+    <h1>Killer Sudoku</h1>
+    <p>beat the timer!</p>
+  </header>
+
+  <section class="gamezone" id="gamezone">
+    <div class="game" id="game-area">
+      <div class="grid-wrapper">
+        <div class="grid" id="grid"></div>
+      </div>
+      <div class="pause-shield" id="pause-shield">
+        <span>PAUSED</span>
+      </div>
+    </div>
+
+    <aside class="sidebar">
+      <div class="timer-badge">
+        <div class="timer-header">
+          <span class="timer-label">Time remaining</span>
+          <span class="timer-display" id="timer-display">20:00</span>
+        </div>
+        <div class="timer-bar-track">
+          <div class="timer-bar" id="timer-bar"></div>
+        </div>
+      </div>
+      <div class="cage-info" id="cage-info">
+        <p class="cage-hint">Select a cell or cage</p>
+      </div>
+      <div class="combinations-section" id="combinations-section"></div>
+    </aside>
+
+    <nav class="navigationbar">
+      <button type="button" id="btn-definitive"><strong>D</strong>efinitive move</button>
+      <button type="button" id="btn-cage-select"><strong>S</strong>elect cage</button>
+      <button type="button" id="btn-multi-cage">Select <strong>m</strong>ultiple cages</button>
+      <button type="button" id="btn-new-game">Start a <strong>n</strong>ew game</button>
+      <button type="button" id="btn-pause"><strong>P</strong>ause game</button>
+      <button type="button" id="btn-cheat"><strong>C</strong>heater</button>
+    </nav>
+  </section>
+
+  <!-- Overlays -->
+  <div class="overlay" id="overlay-win" hidden>
+    <div class="overlay-card">
+      <h2>You are a genius!</h2>
+      <button type="button" id="btn-win-new">Play again</button>
+    </div>
   </div>
+
+  <div class="overlay" id="overlay-lose" hidden>
+    <div class="overlay-card">
+      <h2>Try again</h2>
+      <button type="button" id="btn-lose-new">New game</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="overlay-new-game" hidden>
+    <div class="overlay-card new-game-card">
+      <h3>New game?</h3>
+      <button type="button" id="btn-restart">Restart current puzzle</button>
+      <button type="button" id="btn-new-puzzle">Start a new puzzle</button>
+      <button type="button" id="btn-cancel-new">Cancel</button>
+    </div>
+  </div>
+
+  <script src="js/puzzle.js"></script>
+  <script src="js/game.js"></script>
 </body>
 </html>
