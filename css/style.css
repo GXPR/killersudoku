@@ -149,9 +149,11 @@ body {
   transition: background-color 0.08s;
 }
 
-.cell.selected {
-  background-color: rgba(59, 130, 246, 0.42) !important;
-}
+/* Cell selection states — JS applies exactly one at a time (priority: incorrect > warning > selected > tracked) */
+.cell.selected  { background-color: rgba(255, 234,   0, 0.65) !important; }
+.cell.tracked   { background-color: rgba(  0, 220, 220, 0.30) !important; }
+.cell.warning   { background-color: rgba(251, 146,  60, 0.65) !important; }
+.cell.incorrect { background-color: rgba(239,  68,  68, 0.75) !important; }
 
 /* ── Cage Sum Badge ── */
 
@@ -159,12 +161,21 @@ body {
   position: absolute;
   top: 1px;
   left: 2px;
-  font-size: min(1.7cqw, 1.7cqh);
+  font-size: min(2cqw, 2cqh);
   font-weight: 700;
-  color: rgba(255, 255, 255, 0.82);
+  color: rgba(255, 255, 255, 0.85);
   line-height: 1;
-  pointer-events: none;
   z-index: 3;
+  cursor: pointer;
+  padding: 1px 3px;
+  border-radius: 3px;
+  transition: background-color 0.12s, color 0.12s;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cage-sum.tracked {
+  background-color: rgba(255, 255, 255, 0.92);
+  color: #111;
 }
 
 /* ── Pencil Marks ── */
@@ -269,6 +280,24 @@ body {
   transition: width 1s linear, background-color 0.5s ease;
 }
 
+/* ── Tracked Cages Section ── */
+
+.tracked-section {
+  flex-shrink: 0;
+  padding: 0.65rem 0.75rem;
+  background-color: rgba(0, 220, 220, 0.06);
+  border: 1px solid rgba(0, 220, 220, 0.22);
+  border-radius: 8px;
+}
+
+.tracked-heading {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: rgba(0, 200, 200, 0.9);
+  margin-bottom: 0.5rem;
+}
+
 /* ── Cage Info ── */
 
 .cage-info {
@@ -348,23 +377,16 @@ body {
   font-variant-numeric: tabular-nums;
   color: #ccc;
   cursor: pointer;
-  box-shadow: none;
   letter-spacing: 0.1em;
   transition: opacity 0.12s, border-color 0.12s;
 }
 
 .combo-item:hover {
   border-color: #555;
-  filter: none;
-  transform: none;
-  box-shadow: none;
   opacity: 0.85;
 }
 
 .combo-item:active {
-  filter: none;
-  box-shadow: none;
-  transform: none;
   opacity: 0.6;
 }
 

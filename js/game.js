@@ -1,24 +1,44 @@
-// Killer Sudoku — game logic
+// ─────────────────────────────────────────────────────────────────────────────
+// Constants
+// ─────────────────────────────────────────────────────────────────────────────
 
 const TIMER_TOTAL = 20 * 60;
 
-// 28 cage background colors — evenly-spaced hues, alternating lightness
-const CAGE_COLORS = Array.from({ length: 28 }, (_, i) => {
-  const hue = Math.round((i * 360) / 28);
-  const lum = i % 2 === 0 ? 13 : 20;
-  return `hsl(${hue}, 55%, ${lum}%)`;
-});
+// 27 pastel cage colors (user-specified); cage 28 wraps back to index 0
+const CAGE_COLOR_HEX = [
+  '#ff6b6b', '#4ecdc4', '#45b7d1', '#96ceb4', '#ffeaa7',
+  '#dfe6e9', '#fd79a8', '#a29bfe', '#74b9ff', '#55efc4',
+  '#fab1a0', '#e17055', '#00b894', '#0984e3', '#6c5ce7',
+  '#e84393', '#00cec9', '#fdcb6e', '#e056fd', '#686de0',
+  '#ff9f43', '#ee5a24', '#0097e6', '#8e44ad', '#16a085',
+  '#c0392b', '#2980b9',
+];
+
+function hexRgba(hex, a) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+// Applied at 0.35 opacity on the dark background → soft pastel effect
+const CAGE_COLORS = Array.from({ length: 28 }, (_, i) =>
+  hexRgba(CAGE_COLOR_HEX[i % CAGE_COLOR_HEX.length], 0.35)
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// State
+// ─────────────────────────────────────────────────────────────────────────────
 
 let puzzleIndex = 0;
 
 const state = {
   pencilMarks:    Array.from({ length: 81 }, () => new Set()),
   definitive:     new Array(81).fill(0),
-  selectedCells:  new Set(),
-  activeCageIds:  new Set(),
+  selectedCells:  new Set(),   // cells highlighted for input
+  trackedCageIds: new Set(),   // badge-selected cages for cumulative sidebar sum
+  activeCageId:   null,        // cage shown in combinations panel
   focusedCell:    null,
-  cageSelectMode: false,
-  multiCageMode:  false,
   definitiveMode: false,
   secondsLeft:    TIMER_TOTAL,
   timerInterval:  null,
@@ -27,11 +47,16 @@ const state = {
   gameOver:       false,
   cheating:       false,
   cheatTimer:     null,
-  combinations:   new Map(),
-  dimmedCombos:   new Map(),
+  combinations:   new Map(),   // "sum,size" → string[]
+  dimmedCombos:   new Map(),   // cageId → Set<comboStr>
 };
 
-// ─── CSV Parser ──────────────────────────────────────────────────────────────
+// DOM cache — populated in buildGrid, used in renderCell for speed
+const cellCache = new Array(81);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Combinations CSV
+// ─────────────────────────────────────────────────────────────────────────────
 
 async function loadCombinations() {
   try {
@@ -45,6 +70,7 @@ async function loadCombinations() {
 
 function parseCSV(text) {
   const map = new Map();
+  // Dutch headers like ;"2 cellen\n" span two lines — normalize first
   const normalized = text.replace(/;"(\d+) cellen\n"/g, (_, n) => `;SECTION_${n};`);
   const lines = normalized.split('\n');
   let size = 0;
@@ -65,12 +91,15 @@ function parseCSV(text) {
   return map;
 }
 
-// ─── Grid Builder ────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Grid — built once per game, then updated in place via renderCell
+// ─────────────────────────────────────────────────────────────────────────────
 
 function buildGrid() {
   const grid = document.getElementById('grid');
   grid.innerHTML = '';
 
+  // Find topmost cell for each cage (receives the sum badge)
   const cageTopCell = new Map();
   for (const cage of PUZZLE.cages) {
     cageTopCell.set(cage.id, Math.min(...cage.cells));
@@ -86,13 +115,17 @@ function buildGrid() {
     cell.setAttribute('style',
       `background-color:${CAGE_COLORS[cageId]};${cellBorders(idx)}`);
 
+    // Cage sum badge — only on the topmost cell of each cage
     if (cageTopCell.get(cageId) === idx) {
       const badge = document.createElement('span');
-      badge.className   = 'cage-sum';
-      badge.textContent = cage.sum;
+      badge.className      = 'cage-sum';
+      badge.textContent    = cage.sum;
+      badge.dataset.cageId = cageId;
+      badge.addEventListener('click', onBadgeClick);
       cell.appendChild(badge);
     }
 
+    // Pencil mark 3×3 sub-grid
     const pmGrid = document.createElement('div');
     pmGrid.className = 'pencil-grid';
     for (let d = 1; d <= 9; d++) {
@@ -103,11 +136,13 @@ function buildGrid() {
     }
     cell.appendChild(pmGrid);
 
+    // Definitive value
     const defSpan = document.createElement('span');
     defSpan.className = 'def-val';
     cell.appendChild(defSpan);
 
     cell.addEventListener('click', onCellClick);
+    cellCache[idx] = cell;
     grid.appendChild(cell);
   }
 }
@@ -151,23 +186,65 @@ function cellBorders(idx) {
   return `border-top:${bt};border-left:${bl};border-right:${br};border-bottom:${bb}`;
 }
 
-// ─── Render ──────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Render
+// ─────────────────────────────────────────────────────────────────────────────
 
-function renderAll() {
-  for (let i = 0; i < 81; i++) renderCell(i);
-  renderSidebar();
+// Returns selected cells that create a same-cage conflict in D mode.
+function getConflictCells() {
+  if (!state.definitiveMode || state.selectedCells.size < 2) return new Set();
+  const cageCount = new Map();
+  for (const ci of state.selectedCells) {
+    const cid = PUZZLE.cageGrid[ci];
+    cageCount.set(cid, (cageCount.get(cid) || 0) + 1);
+  }
+  const conflicts = new Set();
+  for (const ci of state.selectedCells) {
+    if ((cageCount.get(PUZZLE.cageGrid[ci]) || 0) > 1) conflicts.add(ci);
+  }
+  return conflicts;
 }
 
-function renderCell(idx) {
-  const cell   = document.querySelector(`.cell[data-idx="${idx}"]`);
+function renderAll() {
+  const conflicts  = getConflictCells();
+  const allFilled  = !state.definitive.includes(0);
+  const allCorrect = allFilled && state.definitive.every((d, i) => d === PUZZLE.solution[i]);
+  const showErrors = allFilled && !allCorrect;
+
+  for (let i = 0; i < 81; i++) renderCell(i, conflicts, showErrors);
+  renderSidebar();
+  syncButtonStates();
+
+  // Trigger win when all cells are correct
+  if (allCorrect && !state.gameOver) endGame(true);
+}
+
+function renderCell(idx, conflicts, showErrors) {
+  const cell   = cellCache[idx];
   const defEl  = cell.querySelector('.def-val');
   const pmGrid = cell.querySelector('.pencil-grid');
+  const badge  = cell.querySelector('.cage-sum');
 
-  cell.classList.toggle('selected', state.selectedCells.has(idx));
+  // Exactly one state class — priority: incorrect > warning > selected > tracked
+  cell.classList.remove('selected', 'tracked', 'warning', 'incorrect');
+  const def = state.definitive[idx];
+  if (showErrors && def && def !== PUZZLE.solution[idx]) {
+    cell.classList.add('incorrect');
+  } else if (conflicts && conflicts.has(idx)) {
+    cell.classList.add('warning');
+  } else if (state.selectedCells.has(idx)) {
+    cell.classList.add('selected');
+  } else if (state.trackedCageIds.has(PUZZLE.cageGrid[idx])) {
+    cell.classList.add('tracked');
+  }
 
-  const hasDef = !!state.definitive[idx];
+  // Badge highlight when cage is tracked
+  if (badge) {
+    badge.classList.toggle('tracked', state.trackedCageIds.has(parseInt(badge.dataset.cageId)));
+  }
 
-  if (state.cheating && !hasDef) {
+  // Cheat preview
+  if (state.cheating && !def) {
     cell.classList.add('cheating');
     defEl.textContent    = PUZZLE.solution[idx];
     pmGrid.style.display = 'none';
@@ -175,8 +252,8 @@ function renderCell(idx) {
   }
   cell.classList.remove('cheating');
 
-  if (hasDef) {
-    defEl.textContent    = state.definitive[idx];
+  if (def) {
+    defEl.textContent    = def;
     pmGrid.style.display = 'none';
   } else {
     defEl.textContent    = '';
@@ -188,117 +265,133 @@ function renderCell(idx) {
   }
 }
 
-// ─── Selection ───────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Click handlers
+// ─────────────────────────────────────────────────────────────────────────────
 
 function onCellClick(e) {
-  if (state.gameOver || state.paused) return;
+  if (state.gameOver || state.paused || state.blurred) return;
   e.stopPropagation();
 
   const idx    = parseInt(e.currentTarget.dataset.idx);
   const cageId = PUZZLE.cageGrid[idx];
 
-  // Shift+click: toggle individual cells regardless of mode
   if (e.shiftKey) {
     if (state.selectedCells.has(idx)) {
       state.selectedCells.delete(idx);
-      const stillActive = PUZZLE.cages[cageId].cells.some(c => state.selectedCells.has(c));
-      if (!stillActive) state.activeCageIds.delete(cageId);
     } else {
       state.selectedCells.add(idx);
-      state.activeCageIds.add(cageId);
-    }
-    state.focusedCell = idx;
-    renderAll();
-    return;
-  }
-
-  if (state.cageSelectMode) {
-    if (state.multiCageMode) {
-      if (state.activeCageIds.has(cageId)) {
-        state.activeCageIds.delete(cageId);
-        PUZZLE.cages[cageId].cells.forEach(c => state.selectedCells.delete(c));
-      } else {
-        state.activeCageIds.add(cageId);
-        PUZZLE.cages[cageId].cells.forEach(c => state.selectedCells.add(c));
-      }
-    } else {
-      state.selectedCells.clear();
-      state.activeCageIds.clear();
-      state.activeCageIds.add(cageId);
-      PUZZLE.cages[cageId].cells.forEach(c => state.selectedCells.add(c));
     }
   } else {
-    // Single-cell mode: highlight just this cell; activeCage for sidebar
-    if (!state.multiCageMode) {
-      state.selectedCells.clear();
-      state.activeCageIds.clear();
-    }
+    state.selectedCells.clear();
     state.selectedCells.add(idx);
-    state.activeCageIds.add(cageId);
   }
 
-  state.focusedCell = idx;
+  state.focusedCell  = idx;
+  state.activeCageId = cageId;
   renderAll();
 }
 
-// ─── Keyboard ────────────────────────────────────────────────────────────────
+function onBadgeClick(e) {
+  if (state.gameOver || state.paused || state.blurred) return;
+  e.stopPropagation();
 
-document.addEventListener('keydown', e => {
-  if (state.gameOver) return;
+  const cageId = parseInt(e.currentTarget.dataset.cageId);
 
-  switch (e.key.toLowerCase()) {
-    case 'd':
-      if (e.repeat) return;
-      toggleDefinitive();
-      return;
-    case 's':
-      if (e.repeat) return;
-      state.cageSelectMode = !state.cageSelectMode;
-      if (state.cageSelectMode && state.multiCageMode) state.definitiveMode = false;
-      syncButtonStates();
-      return;
-    case 'm':
-      if (e.repeat) return;
-      state.multiCageMode = !state.multiCageMode;
-      if (state.cageSelectMode && state.multiCageMode) state.definitiveMode = false;
-      syncButtonStates();
-      return;
-    case 'n':
-      if (e.repeat) return;
-      toggleNewGameDialog();
-      return;
-    case 'p':
-      if (e.repeat) return;
-      togglePause();
-      return;
-    case 'c':
-      if (e.repeat) return;
-      toggleCheater();
-      return;
-    case ' ':
-      e.preventDefault();
-      toggleBlur();
-      return;
+  if (e.shiftKey) {
+    // Toggle cage in tracked set for cumulative sidebar sum.
+    // Tracking is temporary — it clears when Shift is released.
+    if (state.trackedCageIds.has(cageId)) {
+      state.trackedCageIds.delete(cageId);
+    } else {
+      state.trackedCageIds.add(cageId);
+    }
+  } else {
+    // Select all cells of this cage for input
+    state.selectedCells.clear();
+    PUZZLE.cages[cageId].cells.forEach(c => state.selectedCells.add(c));
   }
 
-  if (state.paused || state.selectedCells.size === 0) return;
+  state.activeCageId = cageId;
+  state.focusedCell  = PUZZLE.cages[cageId].cells[0];
+  renderAll();
+}
 
-  const digit = parseInt(e.key);
-  if (digit >= 1 && digit <= 9) {
-    state.selectedCells.forEach(idx => {
-      state.definitiveMode ? placeDefinitive(idx, digit) : togglePencilMark(idx, digit);
-    });
-    renderAll();
-    return;
-  }
-
-  if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') {
-    state.selectedCells.forEach(idx => { state.definitive[idx] = 0; });
+// Click on game background (outside any cell) clears selection
+document.getElementById('game-area').addEventListener('click', e => {
+  if (!e.target.closest('.cell') && !e.target.closest('.cage-sum')) {
+    state.selectedCells.clear();
+    state.focusedCell  = null;
+    state.activeCageId = null;
     renderAll();
   }
 });
 
-// ─── Pencil & Definitive ─────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Keyboard
+// ─────────────────────────────────────────────────────────────────────────────
+
+document.addEventListener('keydown', e => {
+  if (e.repeat) return;
+
+  const key = e.key;
+
+  // Escape — clear all active states
+  if (key === 'Escape') {
+    state.definitiveMode = false;
+    state.selectedCells.clear();
+    state.trackedCageIds.clear();
+    state.activeCageId = null;
+    state.focusedCell  = null;
+    renderAll();
+    return;
+  }
+
+  // Global shortcuts (always active)
+  if (key === ' ')            { e.preventDefault(); toggleBlur(); return; }
+  if (key.toLowerCase() === 'p') { togglePause(); return; }
+  if (key.toLowerCase() === 'n') { toggleNewGameDialog(); return; }
+  if (key.toLowerCase() === 'c') { toggleCheater(); return; }
+
+  if (state.gameOver || state.paused || state.blurred) return;
+
+  if (key.toLowerCase() === 'd') { toggleDefinitive(); return; }
+
+  if (state.selectedCells.size === 0) return;
+
+  // Digit input
+  const digit = parseInt(key);
+  if (digit >= 1 && digit <= 9) {
+    if (state.definitiveMode) {
+      const conflicts = getConflictCells();
+      state.selectedCells.forEach(ci => {
+        if (!conflicts.has(ci)) placeDefinitive(ci, digit);
+      });
+    } else {
+      state.selectedCells.forEach(ci => togglePencilMark(ci, digit));
+    }
+    renderAll();
+    return;
+  }
+
+  // Clear definitives in all selected cells
+  if (key === 'Backspace' || key === 'Delete' || key === '0') {
+    state.selectedCells.forEach(ci => { state.definitive[ci] = 0; });
+    renderAll();
+  }
+});
+
+// Releasing Shift clears badge tracking (tracking is a temporary "held" state)
+document.addEventListener('keyup', e => {
+  if (e.key === 'Shift' && state.trackedCageIds.size > 0) {
+    state.trackedCageIds.clear();
+    renderAll();
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pencil marks & definitives
+// ─────────────────────────────────────────────────────────────────────────────
 
 function togglePencilMark(idx, digit) {
   if (state.definitive[idx]) return;
@@ -310,7 +403,6 @@ function placeDefinitive(idx, digit) {
   state.definitive[idx] = digit;
   state.pencilMarks[idx].clear();
   peers(idx).forEach(p => state.pencilMarks[p].delete(digit));
-  checkWin();
 }
 
 function peers(idx) {
@@ -327,42 +419,35 @@ function peers(idx) {
   return set;
 }
 
-// ─── Combo Constraint Filtering ──────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Combination filtering — only peer definitives constrain combos.
+// Pencil marks are player notes and must not be used as hard constraints.
+// ─────────────────────────────────────────────────────────────────────────────
 
-// For each cell in a cage: set of digits that CAN be placed there
-// based on (1) definitives in peer cells and (2) the cell's pencil marks
 function allowedPerCell(cage) {
   return cage.cells.map(ci => {
     if (state.definitive[ci]) return new Set([state.definitive[ci]]);
 
-    // Forbidden from peers with definitives placed
     const forbidden = new Set();
     for (const p of peers(ci)) {
       if (state.definitive[p]) forbidden.add(state.definitive[p]);
     }
 
-    const marks = state.pencilMarks[ci];
-    if (marks.size > 0) {
-      // Pencil marks constrain: only marked digits (minus forbidden) are allowed
-      return new Set([...marks].filter(d => !forbidden.has(d)));
-    }
-    // No marks yet: any non-forbidden digit is allowed
     const allowed = new Set();
-    for (let d = 1; d <= 9; d++) if (!forbidden.has(d)) allowed.add(d);
+    for (let d = 1; d <= 9; d++) {
+      if (!forbidden.has(d)) allowed.add(d);
+    }
     return allowed;
   });
 }
 
-// Backtracking check: can the digits in comboStr be validly assigned to cage cells?
 function comboFits(cage, comboStr, cellAllowed) {
   const digits = comboStr.split('').map(Number);
 
-  // All definitives placed in cage cells must appear in this combo
   for (const ci of cage.cells) {
     if (state.definitive[ci] && !digits.includes(state.definitive[ci])) return false;
   }
 
-  // Try to assign each combo digit to exactly one cage cell
   const used = new Uint8Array(10);
 
   function bt(cellIdx) {
@@ -380,13 +465,9 @@ function comboFits(cage, comboStr, cellAllowed) {
   return bt(0);
 }
 
-// ─── Win Check ───────────────────────────────────────────────────────────────
-
-function checkWin() {
-  for (let i = 0; i < 81; i++)
-    if (state.definitive[i] !== PUZZLE.solution[i]) return;
-  endGame(true);
-}
+// ─────────────────────────────────────────────────────────────────────────────
+// End game
+// ─────────────────────────────────────────────────────────────────────────────
 
 function endGame(won) {
   state.gameOver = true;
@@ -395,7 +476,9 @@ function endGame(won) {
   document.getElementById(won ? 'overlay-win' : 'overlay-lose').removeAttribute('hidden');
 }
 
-// ─── Timer ───────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Timer
+// ─────────────────────────────────────────────────────────────────────────────
 
 function startTimer() {
   clearInterval(state.timerInterval);
@@ -421,12 +504,13 @@ function refreshTimerUI() {
   bar.style.backgroundColor = pct > 0.5 ? '#22c55e' : pct > 0.25 ? '#f59e0b' : '#ef4444';
 }
 
-// ─── Mode Toggles ────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Mode toggles
+// ─────────────────────────────────────────────────────────────────────────────
 
 function toggleDefinitive() {
-  if (state.cageSelectMode && state.multiCageMode) return;
   state.definitiveMode = !state.definitiveMode;
-  syncButtonStates();
+  renderAll();
 }
 
 function togglePause() {
@@ -444,18 +528,20 @@ function toggleBlur() {
 function toggleCheater() {
   if (state.gameOver) return;
   if (state.cheating) {
-    // Cancel cheat early
     clearTimeout(state.cheatTimer);
     state.cheating = false;
-    for (let i = 0; i < 81; i++) renderCell(i);
+    syncButtonStates();
+    renderAll();
     return;
   }
   state.cheating = true;
-  for (let i = 0; i < 81; i++) renderCell(i);
   state.cheatTimer = setTimeout(() => {
     state.cheating = false;
-    for (let i = 0; i < 81; i++) renderCell(i);
+    syncButtonStates();
+    renderAll();
   }, 4000);
+  syncButtonStates();
+  renderAll();
 }
 
 function toggleNewGameDialog() {
@@ -467,23 +553,36 @@ function toggleNewGameDialog() {
   }
 }
 
-// ─── New / Reset Game ────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Puzzle selection
+// ─────────────────────────────────────────────────────────────────────────────
 
-function newGame(nextPuzzle) {
-  if (nextPuzzle) {
-    puzzleIndex = (puzzleIndex + 1) % PUZZLES.length;
-    PUZZLE = PUZZLES[puzzleIndex];
-  }
+// Returns a random puzzle index that is different from the current one.
+function nextRandomPuzzleIndex() {
+  if (PUZZLES.length <= 1) return 0;
+  let idx;
+  do { idx = Math.floor(Math.random() * PUZZLES.length); }
+  while (idx === puzzleIndex);
+  return idx;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Start / restart
+// ─────────────────────────────────────────────────────────────────────────────
+
+function startGame(nextIndex) {
+  puzzleIndex = nextIndex;
+  PUZZLE      = PUZZLES[puzzleIndex];
 
   clearInterval(state.timerInterval);
   clearTimeout(state.cheatTimer);
+
   state.pencilMarks    = Array.from({ length: 81 }, () => new Set());
   state.definitive.fill(0);
   state.selectedCells.clear();
-  state.activeCageIds.clear();
+  state.trackedCageIds.clear();
+  state.activeCageId   = null;
   state.focusedCell    = null;
-  state.cageSelectMode = false;
-  state.multiCageMode  = false;
   state.definitiveMode = false;
   state.secondsLeft    = TIMER_TOTAL;
   state.paused         = false;
@@ -498,52 +597,40 @@ function newGame(nextPuzzle) {
   document.getElementById('overlay-new-game').setAttribute('hidden', '');
   document.getElementById('gamezone').classList.remove('blurred');
 
-  if (nextPuzzle) buildGrid();
+  buildGrid();
   syncButtonStates();
   refreshTimerUI();
   renderAll();
   startTimer();
 }
 
-// ─── Sidebar ─────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Sidebar
+// ─────────────────────────────────────────────────────────────────────────────
 
 function renderSidebar() {
-  const infoEl   = document.getElementById('cage-info');
-  const combosEl = document.getElementById('combinations-section');
+  renderTrackedSection();
+  renderActiveCage();
+}
 
-  if (state.activeCageIds.size === 0) {
-    infoEl.innerHTML   = '<p class="cage-hint">Select a cell or cage</p>';
-    combosEl.innerHTML = '';
-    return;
-  }
+function renderTrackedSection() {
+  const el = document.getElementById('tracked-section');
+  if (state.trackedCageIds.size === 0) { el.innerHTML = ''; return; }
 
-  const cageIds   = [...state.activeCageIds];
-  const cages     = cageIds.map(id => PUZZLE.cages[id]);
+  const cages     = [...state.trackedCageIds].map(id => PUZZLE.cages[id]);
   const targetSum = cages.reduce((s, c) => s + c.sum, 0);
-  const totalCells = cages.reduce((s, c) => s + c.cells.length, 0);
-
-  let placedSum = 0;
+  let placedSum   = 0;
   for (const cage of cages)
     for (const ci of cage.cells)
       if (state.definitive[ci]) placedSum += state.definitive[ci];
-
   const remaining = targetSum - placedSum;
 
-  let infoHTML = `
+  let html = `<p class="tracked-heading">Tracked cages (${cages.length})</p>`;
+  html += `
     <div class="cage-info-row">
-      <span class="ci-label">Target sum</span>
+      <span class="ci-label">Combined target</span>
       <span class="ci-val">${targetSum}</span>
-    </div>`;
-
-  if (cageIds.length > 1) {
-    infoHTML += `
-    <div class="cage-info-row">
-      <span class="ci-label">Selected cages</span>
-      <span class="ci-val">${cageIds.length} (${totalCells} cells)</span>
-    </div>`;
-  }
-
-  infoHTML += `
+    </div>
     <div class="cage-info-row">
       <span class="ci-label">Placed</span>
       <span class="ci-val">${placedSum || '—'}</span>
@@ -552,21 +639,49 @@ function renderSidebar() {
       <span class="ci-label">Still needed</span>
       <span class="ci-val${remaining < 0 ? ' impossible' : ''}">${remaining}</span>
     </div>`;
+  el.innerHTML = html;
+}
 
-  // Compute valid combos once — used for both Possible/Impossible and the list
-  let validCombos = [];
-  if (cageIds.length === 1) {
-    const cage      = cages[0];
-    const size      = cage.cells.length;
-    const allCombos = state.combinations.get(`${cage.sum},${size}`) || [];
-    const ca        = allowedPerCell(cage);
-    validCombos     = allCombos.filter(combo => comboFits(cage, combo, ca));
+function renderActiveCage() {
+  const infoEl   = document.getElementById('cage-info');
+  const combosEl = document.getElementById('combinations-section');
 
-    const possible = new Set(validCombos.flatMap(c => c.split('').map(Number)));
-    const impossible = [];
-    for (let d = 1; d <= 9; d++) if (!possible.has(d)) impossible.push(d);
+  if (state.activeCageId === null) {
+    infoEl.innerHTML   = state.trackedCageIds.size > 0
+      ? ''
+      : '<p class="cage-hint">Select a cell or cage</p>';
+    combosEl.innerHTML = '';
+    return;
+  }
 
-    infoHTML += `
+  const cage      = PUZZLE.cages[state.activeCageId];
+  const size      = cage.cells.length;
+  const allCombos = state.combinations.get(`${cage.sum},${size}`) || [];
+  const ca        = allowedPerCell(cage);
+  const validCombos = allCombos.filter(combo => comboFits(cage, combo, ca));
+
+  const possible = new Set(validCombos.flatMap(c => c.split('').map(Number)));
+  const impossible = [];
+  for (let d = 1; d <= 9; d++) if (!possible.has(d)) impossible.push(d);
+
+  let placedSum = 0;
+  for (const ci of cage.cells)
+    if (state.definitive[ci]) placedSum += state.definitive[ci];
+  const remaining = cage.sum - placedSum;
+
+  infoEl.innerHTML = `
+    <div class="cage-info-row">
+      <span class="ci-label">Target sum</span>
+      <span class="ci-val">${cage.sum}</span>
+    </div>
+    <div class="cage-info-row">
+      <span class="ci-label">Placed</span>
+      <span class="ci-val">${placedSum || '—'}</span>
+    </div>
+    <div class="cage-info-row">
+      <span class="ci-label">Still needed</span>
+      <span class="ci-val${remaining < 0 ? ' impossible' : ''}">${remaining}</span>
+    </div>
     <div class="cage-info-row">
       <span class="ci-label">Possible</span>
       <span class="ci-val digits">${[...possible].sort((a,b)=>a-b).join(' ') || '—'}</span>
@@ -575,23 +690,12 @@ function renderSidebar() {
       <span class="ci-label">Impossible</span>
       <span class="ci-val digits impossible">${impossible.join(' ') || '—'}</span>
     </div>`;
-  }
 
-  infoEl.innerHTML = infoHTML;
+  if (!state.dimmedCombos.has(state.activeCageId))
+    state.dimmedCombos.set(state.activeCageId, new Set());
+  const dimmed = state.dimmedCombos.get(state.activeCageId);
 
-  // Combinations — only for single cage selection
   combosEl.innerHTML = '';
-  if (cageIds.length !== 1) {
-    if (cageIds.length > 1)
-      combosEl.innerHTML = '<p class="cage-hint">Select a single cage for combinations</p>';
-    return;
-  }
-
-  const cageId = cageIds[0];
-
-  if (!state.dimmedCombos.has(cageId)) state.dimmedCombos.set(cageId, new Set());
-  const dimmed = state.dimmedCombos.get(cageId);
-
   if (validCombos.length === 0) {
     combosEl.innerHTML = '<p class="cage-hint">No valid combinations</p>';
     return;
@@ -619,67 +723,46 @@ function renderSidebar() {
   combosEl.appendChild(list);
 }
 
-// ─── Button States ────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Button state sync
+// ─────────────────────────────────────────────────────────────────────────────
 
 function syncButtonStates() {
-  const smBothActive = state.cageSelectMode && state.multiCageMode;
-  const btnD = document.getElementById('btn-definitive');
-  btnD.classList.toggle('active', state.definitiveMode);
-  btnD.disabled = smBothActive;
-  btnD.title    = smBothActive ? 'D is unavailable while both S and M are active' : '';
-
-  document.getElementById('btn-cage-select').classList.toggle('active', state.cageSelectMode);
-  document.getElementById('btn-multi-cage').classList.toggle('active', state.multiCageMode);
+  document.getElementById('btn-definitive').classList.toggle('active', state.definitiveMode);
   document.getElementById('btn-pause').classList.toggle('active', state.paused);
+  document.getElementById('btn-cheat').classList.toggle('active', state.cheating);
 }
 
-// ─── Button Wiring ────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Button wiring
+// ─────────────────────────────────────────────────────────────────────────────
 
 function wireButtons() {
   document.getElementById('btn-definitive').addEventListener('click', toggleDefinitive);
-
-  document.getElementById('btn-cage-select').addEventListener('click', () => {
-    state.cageSelectMode = !state.cageSelectMode;
-    if (state.cageSelectMode && state.multiCageMode) state.definitiveMode = false;
-    syncButtonStates();
-  });
-
-  document.getElementById('btn-multi-cage').addEventListener('click', () => {
-    state.multiCageMode = !state.multiCageMode;
-    if (state.cageSelectMode && state.multiCageMode) state.definitiveMode = false;
-    syncButtonStates();
-  });
-
-  document.getElementById('btn-new-game').addEventListener('click', toggleNewGameDialog);
   document.getElementById('btn-pause').addEventListener('click', togglePause);
   document.getElementById('btn-cheat').addEventListener('click', toggleCheater);
+  document.getElementById('btn-new-game').addEventListener('click', toggleNewGameDialog);
 
-  document.getElementById('btn-win-new').addEventListener('click', () => newGame(false));
-  document.getElementById('btn-lose-new').addEventListener('click', () => newGame(false));
-  document.getElementById('btn-restart').addEventListener('click', () => newGame(false));
-  document.getElementById('btn-new-puzzle').addEventListener('click', () => newGame(true));
+  // New-game dialog
+  document.getElementById('btn-restart').addEventListener('click', () => startGame(puzzleIndex));
+  document.getElementById('btn-new-puzzle').addEventListener('click', () => startGame(nextRandomPuzzleIndex()));
   document.getElementById('btn-cancel-new').addEventListener('click', () =>
     document.getElementById('overlay-new-game').setAttribute('hidden', ''));
 
-  document.getElementById('game-area').addEventListener('click', e => {
-    if (!e.target.closest('.cell')) {
-      state.selectedCells.clear();
-      state.activeCageIds.clear();
-      state.focusedCell = null;
-      renderAll();
-    }
-  });
+  // Result overlays — always move to a different puzzle
+  document.getElementById('btn-win-new').addEventListener('click', () => startGame(nextRandomPuzzleIndex()));
+  document.getElementById('btn-lose-new').addEventListener('click', () => startGame(nextRandomPuzzleIndex()));
 }
 
-// ─── Init ────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Init
+// ─────────────────────────────────────────────────────────────────────────────
 
 async function init() {
   await loadCombinations();
-  buildGrid();
   wireButtons();
-  refreshTimerUI();
-  startTimer();
-  renderAll();
+  // Start on a random puzzle so each visit is different
+  startGame(Math.floor(Math.random() * PUZZLES.length));
 }
 
 init();

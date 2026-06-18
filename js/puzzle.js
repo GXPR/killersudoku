@@ -1,9 +1,39 @@
-// Killer Sudoku puzzle definitions
+// ─────────────────────────────────────────────────────────────────────────────
+// Rotation helper — generates a 90° clockwise rotation of any puzzle.
+// Cage sums are invariant under rotation; only cell positions change.
+// ─────────────────────────────────────────────────────────────────────────────
 
-const PUZZLES = [
+function rotatePuzzle90CW(puzzle) {
+  const sol   = new Array(81);
+  const cgrid = new Array(81);
 
-// ── Puzzle 1 ──────────────────────────────────────────────────────────────────
-{
+  for (let old = 0; old < 81; old++) {
+    const r      = Math.floor(old / 9);
+    const c      = old % 9;
+    // 90° CW: value at (r,c) moves to (c, 8-r)
+    const newIdx = c * 9 + (8 - r);
+    sol[newIdx]   = puzzle.solution[old];
+    cgrid[newIdx] = puzzle.cageGrid[old];
+  }
+
+  // Rebuild cage cells from the rotated grid (sums stay the same)
+  const cellsMap = new Map(puzzle.cages.map(cage => [cage.id, []]));
+  for (let i = 0; i < 81; i++) cellsMap.get(cgrid[i]).push(i);
+
+  const cages = puzzle.cages.map(cage => ({
+    id:    cage.id,
+    sum:   cage.sum,
+    cells: cellsMap.get(cage.id).sort((a, b) => a - b),
+  }));
+
+  return { solution: sol, cageGrid: cgrid, cages };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Base puzzle
+// ─────────────────────────────────────────────────────────────────────────────
+
+const BASE_PUZZLE = {
   solution: [
     5,3,4, 6,7,8, 9,1,2,
     6,7,2, 1,9,5, 3,4,8,
@@ -56,65 +86,19 @@ const PUZZLES = [
     { id: 26, sum: 14, cells: [66,75,76]    },
     { id: 27, sum: 19, cells: [70,79,80]    },
   ]
-},
+};
 
-// ── Puzzle 2 (90° clockwise rotation of Puzzle 1) ─────────────────────────────
-{
-  solution: [
-    3,2,9, 7,4,8, 1,6,5,
-    4,8,6, 1,2,5, 9,7,3,
-    5,7,1, 3,6,9, 8,2,4,
-    2,4,5, 9,8,7, 3,1,6,
-    8,1,3, 2,5,6, 4,9,7,
-    6,9,7, 4,3,1, 2,5,8,
-    1,6,2, 8,7,4, 5,3,9,
-    7,3,8, 5,9,2, 6,4,1,
-    9,5,4, 6,1,3, 7,8,2
-  ],
-  cageGrid: [
-    21,21,21,15,15, 7, 7, 0, 0,
-    25,25,16,16,16, 7, 8, 1, 0,
-    25,19,19,19,11,11, 8, 1, 1,
-    26,26,22,17,17,12, 5, 5, 2,
-    26,22,22,17,12,12, 5, 6, 2,
-    23,23,23,13,13,13, 6, 6, 2,
-    20,20,20,20,18, 9, 9, 3, 3,
-    27,27,24,18,18, 9,10, 3, 4,
-    27,24,24,14,14,14,10, 4, 4
-  ],
-  cages: [
-    { id: 0,  sum: 14, cells: [7,8,17]      },
-    { id: 1,  sum: 13, cells: [16,25,26]    },
-    { id: 2,  sum: 21, cells: [35,44,53]    },
-    { id: 3,  sum: 16, cells: [61,62,70]    },
-    { id: 4,  sum: 11, cells: [71,79,80]    },
-    { id: 5,  sum: 8,  cells: [33,34,42]    },
-    { id: 6,  sum: 16, cells: [43,51,52]    },
-    { id: 7,  sum: 14, cells: [5,6,14]      },
-    { id: 8,  sum: 17, cells: [15,24]       },
-    { id: 9,  sum: 11, cells: [59,60,68]    },
-    { id: 10, sum: 13, cells: [69,78]       },
-    { id: 11, sum: 15, cells: [22,23]       },
-    { id: 12, sum: 18, cells: [32,40,41]    },
-    { id: 13, sum: 8,  cells: [48,49,50]    },
-    { id: 14, sum: 10, cells: [75,76,77]    },
-    { id: 15, sum: 11, cells: [3,4]         },
-    { id: 16, sum: 9,  cells: [11,12,13]    },
-    { id: 17, sum: 19, cells: [30,31,39]    },
-    { id: 18, sum: 21, cells: [58,66,67]    },
-    { id: 19, sum: 11, cells: [19,20,21]    },
-    { id: 20, sum: 17, cells: [54,55,56,57] },
-    { id: 21, sum: 14, cells: [0,1,2]       },
-    { id: 22, sum: 9,  cells: [29,37,38]    },
-    { id: 23, sum: 22, cells: [45,46,47]    },
-    { id: 24, sum: 17, cells: [65,73,74]    },
-    { id: 25, sum: 17, cells: [9,10,18]     },
-    { id: 26, sum: 14, cells: [27,28,36]    },
-    { id: 27, sum: 19, cells: [63,64,72]    },
-  ]
-}
+// ─────────────────────────────────────────────────────────────────────────────
+// 4 puzzles: base orientation + 90° / 180° / 270° CW rotations
+// ─────────────────────────────────────────────────────────────────────────────
 
-]; // end PUZZLES array
+const PUZZLES = (() => {
+  const p0 = BASE_PUZZLE;
+  const p1 = rotatePuzzle90CW(p0);
+  const p2 = rotatePuzzle90CW(p1);
+  const p3 = rotatePuzzle90CW(p2);
+  return [p0, p1, p2, p3];
+})();
 
-// Active puzzle — updated by newGame()
+// Active puzzle — updated by startGame() in game.js
 let PUZZLE = PUZZLES[0];
