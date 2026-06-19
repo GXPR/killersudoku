@@ -32,6 +32,12 @@
           <div class="timer-bar" id="timer-bar"></div>
         </div>
       </div>
+
+      <div class="cheat-badge" id="cheat-badge" hidden>
+        <span class="cheat-badge-label">Cheated</span>
+        <span class="cheat-count" id="cheat-count">0</span>
+        <span class="cheat-badge-unit">×  (−10s each)</span>
+      </div>
       <div id="tracked-section"></div>
       <div class="cage-info" id="cage-info">
         <p class="cage-hint">Select a cell or cage</p>
@@ -56,17 +62,28 @@
   </div>
 
   <div class="overlay" id="overlay-lose" hidden>
-    <div class="overlay-card">
-      <h2>Try again</h2>
-      <button type="button" id="btn-lose-new">New game</button>
+    <div class="overlay-card new-game-card">
+      <h2>Time's up!</h2>
+      <button type="button" id="btn-lose-retry">Try again</button>
+      <button type="button" id="btn-lose-new">New puzzle</button>
+      <button type="button" id="btn-lose-stop">Stop</button>
     </div>
   </div>
 
   <div class="overlay" id="overlay-new-game" hidden>
     <div class="overlay-card new-game-card">
-      <h3>New game?</h3>
+      <h3>New game</h3>
+      <div class="difficulty-row">
+        <label for="difficulty-select">Difficulty</label>
+        <select id="difficulty-select">
+          <option value="1">Level 1 — Starter</option>
+          <option value="2">Level 2 — Easy</option>
+          <option value="3">Level 3 — Medium</option>
+          <option value="4">Level 4 — Hard</option>
+        </select>
+      </div>
+      <button type="button" id="btn-start-game">Start game</button>
       <button type="button" id="btn-restart">Restart current puzzle</button>
-      <button type="button" id="btn-new-puzzle">Start a new puzzle</button>
       <button type="button" id="btn-cancel-new">Cancel</button>
     </div>
   </div>

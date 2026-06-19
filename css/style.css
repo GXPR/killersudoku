@@ -69,14 +69,6 @@ body {
   }
 }
 
-/* ── Blur (spacebar) ── */
-
-.gamezone.blurred > * {
-  filter: blur(14px);
-  pointer-events: none;
-  user-select: none;
-}
-
 /* ── Zones ── */
 
 .game {
@@ -150,7 +142,7 @@ body {
 }
 
 /* Cell selection states — JS applies exactly one at a time (priority: incorrect > warning > selected > tracked) */
-.cell.selected  { background-color: rgba(255, 234,   0, 0.65) !important; }
+.cell.selected  { background-color: rgba(  0, 123, 255, 0.80) !important; }
 .cell.tracked   { background-color: rgba(  0, 220, 220, 0.30) !important; }
 .cell.warning   { background-color: rgba(251, 146,  60, 0.65) !important; }
 .cell.incorrect { background-color: rgba(239,  68,  68, 0.75) !important; }
@@ -216,6 +208,26 @@ body {
 
 .cell.cheating .def-val {
   color: rgba(251, 191, 36, 0.65);
+}
+
+/* ── Reveal state (Stop after losing) ── */
+
+/* Correct answer shown in the bottom-right corner of a wrong cell */
+.reveal-val {
+  position: absolute;
+  bottom: 2px;
+  right: 3px;
+  font-size: min(2.2cqw, 2.2cqh);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.55);
+  z-index: 2;
+  pointer-events: none;
+  line-height: 1;
+}
+
+/* Correct answer shown in the main slot for an empty cell */
+.def-val.reveal-hint {
+  color: rgba(255, 255, 255, 0.28);
 }
 
 /* ── Pause Shield ── */
@@ -443,6 +455,74 @@ body {
 .new-game-card button {
   width: 100%;
   justify-content: center;
+}
+
+/* ── Difficulty dropdown ── */
+
+.difficulty-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.difficulty-row label {
+  font-size: 0.85rem;
+  color: #aaa;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+select {
+  flex: 1;
+  padding: 10px 14px;
+  background-color: #1c1c1c;
+  color: #fff;
+  border: 1px solid #2e2e2e;
+  border-radius: 8px;
+  font-size: 0.95rem;
+  font-family: inherit;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%23aaa' d='M0 0l6 8 6-8z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  padding-right: 36px;
+  transition: border-color 0.15s;
+}
+
+select:focus {
+  outline: none;
+  border-color: var(--primary-color);
+}
+
+/* ── Cheat badge (sidebar, below timer) ── */
+
+.cheat-badge {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  background-color: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.28);
+  border-radius: 8px;
+  font-size: 0.78rem;
+  color: #f87171;
+  flex-shrink: 0;
+}
+
+.cheat-badge[hidden] { display: none; }
+
+.cheat-count {
+  font-weight: 700;
+  font-size: 1rem;
+  color: #fca5a5;
+}
+
+.cheat-badge-unit {
+  color: rgba(248, 113, 113, 0.65);
+  font-size: 0.72rem;
 }
 
 /* ── Buttons ── */

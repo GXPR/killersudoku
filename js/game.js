@@ -43,10 +43,11 @@ const state = {
   secondsLeft:    TIMER_TOTAL,
   timerInterval:  null,
   paused:         false,
-  blurred:        false,
   gameOver:       false,
   cheating:       false,
   cheatTimer:     null,
+  revealed:       false,       // solution revealed after player stops on loss
+  cheatCount:     0,           // number of times cheat was activated this game
   combinations:   new Map(),   // "sum,size" → string[]
   dimmedCombos:   new Map(),   // cageId → Set<comboStr>
 };
@@ -66,6 +67,12 @@ async function loadCombinations() {
   } catch (e) {
     console.warn('combinations.csv not loaded', e);
   }
+}
+
+async function loadPuzzles(difficulty) {
+  const res = await fetch(`inc/puzzles-${difficulty}.json`);
+  const raw = await res.json();
+  PUZZLES   = raw.map(parsePuzzle);
 }
 
 function parseCSV(text) {
@@ -140,6 +147,11 @@ function buildGrid() {
     const defSpan = document.createElement('span');
     defSpan.className = 'def-val';
     cell.appendChild(defSpan);
+
+    // Correct-answer annotation shown when player stops after losing
+    const revealSpan = document.createElement('span');
+    revealSpan.className = 'reveal-val';
+    cell.appendChild(revealSpan);
 
     cell.addEventListener('click', onCellClick);
     cellCache[idx] = cell;
@@ -220,10 +232,37 @@ function renderAll() {
 }
 
 function renderCell(idx, conflicts, showErrors) {
-  const cell   = cellCache[idx];
-  const defEl  = cell.querySelector('.def-val');
-  const pmGrid = cell.querySelector('.pencil-grid');
-  const badge  = cell.querySelector('.cage-sum');
+  const cell      = cellCache[idx];
+  const defEl     = cell.querySelector('.def-val');
+  const pmGrid    = cell.querySelector('.pencil-grid');
+  const badge     = cell.querySelector('.cage-sum');
+  const revealEl  = cell.querySelector('.reveal-val');
+
+  // Always reset reveal annotations first
+  defEl.classList.remove('reveal-hint');
+  revealEl.textContent = '';
+
+  // Revealed state: show full solution, takes priority over everything
+  if (state.revealed) {
+    cell.classList.remove('selected', 'tracked', 'warning', 'incorrect', 'cheating');
+    pmGrid.style.display = 'none';
+    const correct = PUZZLE.solution[idx];
+    const def     = state.definitive[idx];
+    if (!def) {
+      // Empty cell — show correct answer greyed in the main slot
+      defEl.textContent = correct;
+      defEl.classList.add('reveal-hint');
+    } else if (def !== correct) {
+      // Wrong cell — player's answer stays red, correct answer in corner
+      defEl.textContent    = def;
+      revealEl.textContent = correct;
+      cell.classList.add('incorrect');
+    } else {
+      // Correct cell — show normally
+      defEl.textContent = def;
+    }
+    return;
+  }
 
   // Exactly one state class — priority: incorrect > warning > selected > tracked
   cell.classList.remove('selected', 'tracked', 'warning', 'incorrect');
@@ -270,7 +309,7 @@ function renderCell(idx, conflicts, showErrors) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function onCellClick(e) {
-  if (state.gameOver || state.paused || state.blurred) return;
+  if (state.gameOver || state.paused) return;
   e.stopPropagation();
 
   const idx    = parseInt(e.currentTarget.dataset.idx);
@@ -293,7 +332,7 @@ function onCellClick(e) {
 }
 
 function onBadgeClick(e) {
-  if (state.gameOver || state.paused || state.blurred) return;
+  if (state.gameOver || state.paused) return;
   e.stopPropagation();
 
   const cageId = parseInt(e.currentTarget.dataset.cageId);
@@ -348,12 +387,12 @@ document.addEventListener('keydown', e => {
   }
 
   // Global shortcuts (always active)
-  if (key === ' ')            { e.preventDefault(); toggleBlur(); return; }
+  if (key === ' ')            { e.preventDefault(); togglePause(); return; }
   if (key.toLowerCase() === 'p') { togglePause(); return; }
-  if (key.toLowerCase() === 'n') { toggleNewGameDialog(); return; }
+  if (key.toLowerCase() === 'n') { showNewGameDialog(!state.gameOver); return; }
   if (key.toLowerCase() === 'c') { toggleCheater(); return; }
 
-  if (state.gameOver || state.paused || state.blurred) return;
+  if (state.gameOver || state.paused) return;
 
   if (key.toLowerCase() === 'd') { toggleDefinitive(); return; }
 
@@ -476,6 +515,12 @@ function endGame(won) {
   document.getElementById(won ? 'overlay-win' : 'overlay-lose').removeAttribute('hidden');
 }
 
+function revealPuzzle() {
+  document.getElementById('overlay-lose').setAttribute('hidden', '');
+  state.revealed = true;
+  renderAll();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Timer
 // ─────────────────────────────────────────────────────────────────────────────
@@ -520,10 +565,6 @@ function togglePause() {
   syncButtonStates();
 }
 
-function toggleBlur() {
-  state.blurred = !state.blurred;
-  document.getElementById('gamezone').classList.toggle('blurred', state.blurred);
-}
 
 function toggleCheater() {
   if (state.gameOver) return;
@@ -534,7 +575,14 @@ function toggleCheater() {
     renderAll();
     return;
   }
-  state.cheating = true;
+  // Activate: increment counter, deduct 10 seconds
+  state.cheatCount++;
+  state.secondsLeft = Math.max(0, state.secondsLeft - 10);
+  refreshTimerUI();
+  renderCheatBadge();
+  if (state.secondsLeft === 0) { endGame(false); return; }
+
+  state.cheating   = true;
   state.cheatTimer = setTimeout(() => {
     state.cheating = false;
     syncButtonStates();
@@ -544,26 +592,13 @@ function toggleCheater() {
   renderAll();
 }
 
-function toggleNewGameDialog() {
-  const overlay = document.getElementById('overlay-new-game');
-  if (overlay.hasAttribute('hidden')) {
-    overlay.removeAttribute('hidden');
-  } else {
-    overlay.setAttribute('hidden', '');
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Puzzle selection
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Returns a random puzzle index that is different from the current one.
-function nextRandomPuzzleIndex() {
-  if (PUZZLES.length <= 1) return 0;
-  let idx;
-  do { idx = Math.floor(Math.random() * PUZZLES.length); }
-  while (idx === puzzleIndex);
-  return idx;
+// gameActive = true  → show Cancel + Restart (mid-game)
+// gameActive = false → hide them (first load, or after win/lose)
+function showNewGameDialog(gameActive) {
+  document.getElementById('difficulty-select').value = currentDifficulty;
+  document.getElementById('btn-restart').style.display    = gameActive ? '' : 'none';
+  document.getElementById('btn-cancel-new').style.display = gameActive ? '' : 'none';
+  document.getElementById('overlay-new-game').removeAttribute('hidden');
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -573,6 +608,7 @@ function nextRandomPuzzleIndex() {
 function startGame(nextIndex) {
   puzzleIndex = nextIndex;
   PUZZLE      = PUZZLES[puzzleIndex];
+  markSeen(puzzleIndex);
 
   clearInterval(state.timerInterval);
   clearTimeout(state.cheatTimer);
@@ -586,16 +622,16 @@ function startGame(nextIndex) {
   state.definitiveMode = false;
   state.secondsLeft    = TIMER_TOTAL;
   state.paused         = false;
-  state.blurred        = false;
   state.gameOver       = false;
   state.cheating       = false;
+  state.revealed       = false;
+  state.cheatCount     = 0;
   state.dimmedCombos   = new Map();
 
   document.getElementById('pause-shield').style.display = 'none';
   document.getElementById('overlay-win').setAttribute('hidden', '');
   document.getElementById('overlay-lose').setAttribute('hidden', '');
   document.getElementById('overlay-new-game').setAttribute('hidden', '');
-  document.getElementById('gamezone').classList.remove('blurred');
 
   buildGrid();
   syncButtonStates();
@@ -608,7 +644,18 @@ function startGame(nextIndex) {
 // Sidebar
 // ─────────────────────────────────────────────────────────────────────────────
 
+function renderCheatBadge() {
+  const el = document.getElementById('cheat-badge');
+  if (state.cheatCount === 0) {
+    el.setAttribute('hidden', '');
+  } else {
+    el.removeAttribute('hidden');
+    document.getElementById('cheat-count').textContent = state.cheatCount;
+  }
+}
+
 function renderSidebar() {
+  renderCheatBadge();
   renderTrackedSection();
   renderActiveCage();
 }
@@ -741,17 +788,46 @@ function wireButtons() {
   document.getElementById('btn-definitive').addEventListener('click', toggleDefinitive);
   document.getElementById('btn-pause').addEventListener('click', togglePause);
   document.getElementById('btn-cheat').addEventListener('click', toggleCheater);
-  document.getElementById('btn-new-game').addEventListener('click', toggleNewGameDialog);
+  document.getElementById('btn-new-game').addEventListener('click', () => showNewGameDialog(true));
 
   // New-game dialog
-  document.getElementById('btn-restart').addEventListener('click', () => startGame(puzzleIndex));
-  document.getElementById('btn-new-puzzle').addEventListener('click', () => startGame(nextRandomPuzzleIndex()));
+  document.getElementById('btn-start-game').addEventListener('click', async () => {
+    const selected = parseInt(document.getElementById('difficulty-select').value);
+    const btn      = document.getElementById('btn-start-game');
+    if (selected !== currentDifficulty || PUZZLES.length === 0) {
+      currentDifficulty = selected;
+      localStorage.setItem(LS_DIFFICULTY, selected);
+      btn.disabled    = true;
+      btn.textContent = 'Loading…';
+      await loadPuzzles(selected);
+      btn.disabled    = false;
+      btn.textContent = 'Start game';
+    }
+    document.getElementById('overlay-new-game').setAttribute('hidden', '');
+    startGame(nextUnseenPuzzleIndex());
+  });
+
+  document.getElementById('btn-restart').addEventListener('click', () => {
+    document.getElementById('overlay-new-game').setAttribute('hidden', '');
+    startGame(puzzleIndex);
+  });
+
   document.getElementById('btn-cancel-new').addEventListener('click', () =>
     document.getElementById('overlay-new-game').setAttribute('hidden', ''));
 
-  // Result overlays — always move to a different puzzle
-  document.getElementById('btn-win-new').addEventListener('click', () => startGame(nextRandomPuzzleIndex()));
-  document.getElementById('btn-lose-new').addEventListener('click', () => startGame(nextRandomPuzzleIndex()));
+  // Win overlay → show start dialog (no cancel/restart, game is done)
+  document.getElementById('btn-win-new').addEventListener('click', () => {
+    document.getElementById('overlay-win').setAttribute('hidden', '');
+    showNewGameDialog(false);
+  });
+
+  // Lose overlay
+  document.getElementById('btn-lose-retry').addEventListener('click', () => startGame(puzzleIndex));
+  document.getElementById('btn-lose-new').addEventListener('click', () => {
+    document.getElementById('overlay-lose').setAttribute('hidden', '');
+    showNewGameDialog(false);
+  });
+  document.getElementById('btn-lose-stop').addEventListener('click', revealPuzzle);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -761,8 +837,9 @@ function wireButtons() {
 async function init() {
   await loadCombinations();
   wireButtons();
-  // Start on a random puzzle so each visit is different
-  startGame(Math.floor(Math.random() * PUZZLES.length));
+  // Restore last difficulty choice; default Level 3 (Medium)
+  currentDifficulty = parseInt(localStorage.getItem(LS_DIFFICULTY) || '3');
+  showNewGameDialog(false);
 }
 
 init();
